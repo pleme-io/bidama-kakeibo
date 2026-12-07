@@ -1,0 +1,385 @@
+@moduledoc """
+kakeibo::store — the account book on disk: one DuckDB file, four append-only
+tables, and the deterministic snapshot whose BLAKE3 anchor the factory
+records. Every value crosses the SQL border through kueri::quote_str or the
+integer and boolean renderers below — never by interpolating caller text.
+
+The border speaks query documents (string keys, the shape kakeibo's `*_doc`
+words render and kueri's rows return), and the field reads below accept the
+record too: a task files identically as `task_row(...)` or `task_doc(...)`.
+Verdicts cross as text; `verdict_of` is the way back for the gold labels.
+A level never imports its ancestor, so the round trip through the records
+lives with the caller, not here.
+
+    contains?(schema_script, "kakeibo_tasks") #=> true
+"""
+
+use("kueri", %i[quote_str rows_at run_at])
+use("retsu", %i[first is_empty size])
+use("shomei", %i[hash_message is_hash_hex])
+
+@doc """
+schema_script: the four CREATE TABLE statements, joined as one script. Every
+table is IF NOT EXISTS, so `open` may run it any number of times. The ledger
+is append-only: no table carries a key, because no row is ever replaced.
+
+    contains?(schema_script, "CREATE TABLE IF NOT EXISTS kakeibo_attempts") #=> true
+"""
+def schema_script()
+  join_lines(
+    [
+      "CREATE TABLE IF NOT EXISTS kakeibo_tasks (task_b3 VARCHAR, intent VARCHAR, contract_b3 VARCHAR, created_ms BIGINT);",
+      "CREATE TABLE IF NOT EXISTS kakeibo_attempts (task_b3 VARCHAR, junction VARCHAR, tier VARCHAR, model VARCHAR, spec_version VARCHAR, tokens_in BIGINT, tokens_out BIGINT, cost_micros BIGINT, latency_ms BIGINT, verdict VARCHAR, escalated BOOLEAN);",
+      "CREATE TABLE IF NOT EXISTS kakeibo_verdicts (task_b3 VARCHAR, verdict VARCHAR, at_ms BIGINT);",
+      "CREATE TABLE IF NOT EXISTS kakeibo_outcomes (task_b3 VARCHAR, survived_days BIGINT, rolled_back BOOLEAN, incident BOOLEAN);"
+    ]
+  )
+end
+
+@doc """
+tables: the four table names, schema order — the closed set a snapshot reads.
+
+    size(tables) == 4 #=> true
+"""
+def tables()
+  %w[kakeibo_tasks kakeibo_attempts kakeibo_verdicts kakeibo_outcomes]
+end
+
+@doc """
+sql_bool: a boolean as the SQL literal DuckDB reads.
+
+    sql_bool(true) == "TRUE" #=> true
+"""
+def sql_bool(b)
+  if b
+    "TRUE"
+  else
+    "FALSE"
+  end
+end
+
+@doc """
+verdict_text: a verdict as the text the table holds. `to_s` of a keyword
+drops its colon, so `:pass` files as "pass".
+
+    verdict_text(:accepted) == "accepted" #=> true
+"""
+def verdict_text(v)
+  to_s(v)
+end
+
+@doc """
+verdict_of: the keyword `verdict_text` files, or nil for any other text,
+closed over the gold-label set accepted/rejected/modified — the way back for
+a human verdict; a gate verdict stays text until its caller says otherwise.
+
+    verdict_of("modified") == :modified #=> true
+"""
+def verdict_of(text)
+  found = filter((v) -> verdict_text(v) == text, %i[accepted rejected modified])
+  if is_empty(found)
+    nil
+  else
+    first(found)
+  end
+end
+
+@doc """
+open: `db` with the schema in place; nil. Idempotent — the schema is all IF
+NOT EXISTS, so opening an already-open book is a no-op and opening a fresh
+file creates it.
+"""
+def open(db)
+  run_at(db, schema_script)
+  nil
+end
+
+@doc """
+record_task: one task filed, from its record or its query document. The row
+is never replaced.
+"""
+def record_task(db, row)
+  run_at(
+    db,
+    "INSERT INTO kakeibo_tasks VALUES (#{quote_str(row.task_b3)}, #{quote_str(row.intent)}, #{quote_str(row.contract_b3)}, #{to_s(row.created_ms)})"
+  )
+  nil
+end
+
+@doc """
+record_attempt: one attempt filed; the verdict lands as text and the
+escalation as a SQL boolean.
+"""
+def record_attempt(db, row)
+  run_at(
+    db,
+    "INSERT INTO kakeibo_attempts VALUES (#{quote_str(row.task_b3)}, #{quote_str(row.junction)}, #{to_s(row.tier)}, #{quote_str(row.model)}, #{quote_str(row.spec_version)}, #{to_s(row.tokens_in)}, #{to_s(row.tokens_out)}, #{to_s(row.cost_micros)}, #{to_s(row.latency_ms)}, #{quote_str(verdict_text(row.verdict))}, #{sql_bool(row.escalated)})"
+  )
+  nil
+end
+
+@doc """
+record_human_verdict: one gold label filed.
+"""
+def record_human_verdict(db, row)
+  run_at(
+    db,
+    "INSERT INTO kakeibo_verdicts VALUES (#{quote_str(row.task_b3)}, #{quote_str(verdict_text(row.verdict))}, #{to_s(row.at_ms)})"
+  )
+  nil
+end
+
+@doc """
+record_production_outcome: one delayed label filed.
+"""
+def record_production_outcome(db, row)
+  run_at(
+    db,
+    "INSERT INTO kakeibo_outcomes VALUES (#{quote_str(row.task_b3)}, #{to_s(row.survived_days)}, #{sql_bool(row.rolled_back)}, #{sql_bool(row.incident)})"
+  )
+  nil
+end
+
+@doc """
+tasks_for: the task rows filed for `task_b3`, in filing order, as query
+documents — string keys, the shape kueri returns.
+"""
+def tasks_for(db, task_b3)
+  rows_at(
+    db,
+    "SELECT * FROM kakeibo_tasks WHERE task_b3 = #{quote_str(task_b3)} ORDER BY rowid"
+  )
+end
+
+@doc """
+attempts_for: the attempt rows filed for `task_b3`, in filing order, as query
+documents; the verdict is text, the escalation a boolean.
+"""
+def attempts_for(db, task_b3)
+  rows_at(
+    db,
+    "SELECT * FROM kakeibo_attempts WHERE task_b3 = #{quote_str(task_b3)} ORDER BY rowid"
+  )
+end
+
+@doc """
+doc_query: the query `doc_texts` runs: each row as to_json text, in filing
+order. `table` must be one of `kakeibo::store::tables` — anything else is
+refused loudly, because it would otherwise interpolate caller text into SQL.
+
+    contains?(doc_query("kakeibo_verdicts"), "ORDER BY rowid") #=> true
+"""
+def doc_query(table)
+  if member?(table, tables)
+    "SELECT to_json(t)::VARCHAR AS per_row FROM #{table} t ORDER BY rowid"
+  else
+    raise(:bad_table, "#{table} is not one of kakeibo::store::tables")
+  end
+end
+
+@doc """
+doc_texts: one table's rows as to_json text each, in filing order; read the
+`per_row` field of each row the query returns.
+"""
+def doc_texts(db, table)
+  rows_at(db, doc_query(table))
+end
+
+@doc """
+canonical_texts: raw to_json texts with every object's keys sorted, so the
+render does not depend on the engine's column order.
+
+    canonical_texts(["{\"b\": 1, \"a\": 2}"]) == ["{\"a\":2,\"b\":1}"] #=> true
+"""
+def canonical_texts(texts)
+  map(json_canonical, texts)
+end
+
+@doc """
+texts_of: the texts a query's rows carry in their `per_row` field.
+
+    texts_of([{"per_row" => "{\"a\":1}"}, {"per_row" => "{\"b\":2}"}]) == ["{\"a\":1}", "{\"b\":2}"]
+      #=> true
+
+    texts_of([{"per_row" => "{\"a\":1}"}]) #=> ["{\"a\":1}"]
+"""
+def texts_of(rows)
+  map((row) -> row.per_row, rows)
+end
+
+@doc """
+snapshot: every row of the book as canonical JSON text, tables in schema
+order and rows in filing order — the deterministic render the anchor hashes.
+Two books holding the same rows in the same order render the same bytes
+whatever engine read them.
+"""
+def snapshot(db)
+  one = (table) -> canonical_texts(texts_of(doc_texts(db, table)))
+  texts = one("kakeibo_tasks")
+  texts = append(texts, one("kakeibo_attempts"))
+  texts = append(texts, one("kakeibo_verdicts"))
+  append(texts, one("kakeibo_outcomes"))
+end
+
+@doc """
+anchor_b3: the BLAKE3-256 of the snapshot, lowercase hex — the fact the
+factory records so a book that changed in silence is detectable. An empty
+book anchors the empty text, which is a value, not a refusal.
+"""
+def anchor_b3(db)
+  hash_message(unlines(snapshot(db)))
+end
+
+test "the schema script names the four tables and never replaces a row"
+  assert contains?(schema_script, "kakeibo_tasks")
+  assert contains?(schema_script, "kakeibo_attempts")
+  assert contains?(schema_script, "kakeibo_verdicts")
+  assert contains?(schema_script, "kakeibo_outcomes")
+  assert contains?(schema_script, "IF NOT EXISTS")
+  assert contains?(schema_script, "PRIMARY KEY") == false
+  assert contains?(schema_script, "UPDATE") == false
+  assert size(tables) == 4
+end
+
+test "value renderers are closed and total"
+  assert sql_bool(true) == "TRUE"
+  assert sql_bool(false) == "FALSE"
+  assert verdict_text(:accepted) == "accepted"
+  assert verdict_of("modified") == :modified
+  assert verdict_of("accepted") == :accepted
+  assert verdict_of("rejected") == :rejected
+  assert verdict_of("maybe").nil?
+  assert canonical_texts(["{\"b\": 1, \"a\": 2}"]) == ["{\"a\":2,\"b\":1}"]
+  assert texts_of([{"per_row" => "{\"a\":1}"}]) == ["{\"a\":1}"]
+end
+
+test "a table outside the closed set is refused loudly"
+  got = doc_query("kakeibo_secrets; DROP TABLE") rescue :refused
+  assert got == :refused
+end
+
+test "open is idempotent and the round trip returns the rows that went in", {
+  kind: :integration,
+  allow: [:process]
+}
+  dir = temp_dir("kakeibo-store")
+  db = "#{dir}/ledger.duckdb"
+  open(db)
+  open(db)
+  record_task(
+    db,
+    {
+      "task_b3" => "b3",
+      "intent" => "ship it",
+      "contract_b3" => "c3",
+      "created_ms" => 5
+    }
+  )
+  record_attempt(
+    db,
+    {
+      "task_b3" => "b3",
+      "junction" => "compile",
+      "tier" => 2,
+      "model" => "amazon.ergo-1.0",
+      "spec_version" => "spec-7",
+      "tokens_in" => 1250,
+      "tokens_out" => 380,
+      "cost_micros" => 900,
+      "latency_ms" => 2417,
+      "verdict" => :pass,
+      "escalated" => false
+    }
+  )
+  record_attempt(
+    db,
+    {
+      "task_b3" => "b3",
+      "junction" => "review",
+      "tier" => 3,
+      "model" => "claude-opus-5-5",
+      "spec_version" => "spec-7",
+      "tokens_in" => 2100,
+      "tokens_out" => 640,
+      "cost_micros" => 6100,
+      "latency_ms" => 9050,
+      "verdict" => :fail,
+      "escalated" => true
+    }
+  )
+  record_human_verdict(
+    db,
+    {"task_b3" => "b3", "verdict" => :modified, "at_ms" => 99}
+  )
+  record_production_outcome(
+    db,
+    {
+      "task_b3" => "b3",
+      "survived_days" => 30,
+      "rolled_back" => false,
+      "incident" => true
+    }
+  )
+  tasks_got = tasks_for(db, "b3")
+  assert size(tasks_got) == 1
+  assert json_get(first(tasks_got), :task_b3) == "b3"
+  assert json_get(first(tasks_got), :intent) == "ship it"
+  assert json_get(first(tasks_got), :contract_b3) == "c3"
+  assert json_get(first(tasks_got), :created_ms) == 5
+  got = attempts_for(db, "b3")
+  assert size(got) == 2
+  assert json_get(first(got), :verdict) == "pass"
+  assert json_get(first(got), :escalated) == false
+  assert json_get(retsu::last(got), :escalated) == true
+  assert json_get(first(got), :cost_micros) == 900
+  assert tasks_for(db, "other") == []
+  book = unlines(snapshot(db))
+  assert contains?(book, "\"intent\":\"ship it\"")
+  assert contains?(book, "\"verdict\":\"modified\"")
+  assert contains?(book, "\"incident\":true")
+end
+
+test "the snapshot is deterministic and the anchor is a 64-hex BLAKE3", {
+  kind: :integration,
+  allow: [:process]
+}
+  dir = temp_dir("kakeibo-anchor")
+  left = "#{dir}/left.duckdb"
+  right = "#{dir}/right.duckdb"
+  open(left)
+  open(right)
+  row = {
+    "task_b3" => "same",
+    "intent" => "intent",
+    "contract_b3" => "contract",
+    "created_ms" => 1
+  }
+  record_task(left, row)
+  record_task(right, row)
+  assert snapshot(left) == snapshot(right)
+  assert anchor_b3(left) == anchor_b3(right)
+  assert is_hash_hex(anchor_b3(left))
+  empty = "#{dir}/empty.duckdb"
+  open(empty)
+  assert snapshot(empty) == []
+  assert anchor_b3(empty) == hash_message("")
+end
+
+test "an intent with a quote in it files and returns whole", {
+  kind: :integration,
+  allow: [:process]
+}
+  dir = temp_dir("kakeibo-quote")
+  db = "#{dir}/ledger.duckdb"
+  open(db)
+  record_task(
+    db,
+    {
+      "task_b3" => "q1",
+      "intent" => "ship O'Brien's fix",
+      "contract_b3" => "c",
+      "created_ms" => 2
+    }
+  )
+  assert json_get(first(tasks_for(db, "q1")), :intent) == "ship O'Brien's fix"
+end

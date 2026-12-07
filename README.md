@@ -34,3 +34,21 @@ string-keyed document kueri returns.
 ```
 BLUE_PATH=bidamas blue test bidamas/kakeibo/kakeibo.b
 ```
+
+## The store level
+
+`kakeibo/store` files the book in one DuckDB database: `open` (idempotent
+schema), `record_task` / `record_attempt` / `record_human_verdict` /
+`record_production_outcome` (each accepts the record or its query document;
+verdicts cross the border as text), `tasks_for` / `attempts_for` (query
+documents back, filing order), `snapshot` (every row as canonical JSON, the
+deterministic render) and `anchor_b3` (the BLAKE3-256 of the snapshot — the
+fact that makes a silently-changed book detectable).
+
+A level never imports its ancestor, so the records-to-docs round trip lives
+with the caller. Values cross the SQL border only through `kueri::quote_str`
+and the integer/boolean renderers; the table name is a closed set.
+
+`pending-kakeibo: provas-ledger` — anchoring is BLAKE3-of-snapshot today;
+recording it in provas' merkle ledger waits on a blue surface for provas
+(Rust-only at 0.1.x, no bidama integration exists yet).
