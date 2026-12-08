@@ -59,24 +59,14 @@ def sql_bool(b)
 end
 
 @doc """
-verdict_text: a verdict as the text the table holds. `to_s` of a keyword
-drops its colon, so `:pass` files as "pass".
-
-    verdict_text(:accepted) == "accepted" #=> true
-"""
-def verdict_text(v)
-  to_s(v)
-end
-
-@doc """
-verdict_of: the keyword `verdict_text` files, or nil for any other text,
+verdict_of: the keyword `to_s` files, or nil for any other text,
 closed over the gold-label set accepted/rejected/modified — the way back for
 a human verdict; a gate verdict stays text until its caller says otherwise.
 
     verdict_of("modified") == :modified #=> true
 """
 def verdict_of(text)
-  found = filter((v) -> verdict_text(v) == text, %i[accepted rejected modified])
+  found = filter((v) -> to_s(v) == text, %i[accepted rejected modified])
   if is_empty(found)
     nil
   else
@@ -113,7 +103,7 @@ escalation as a SQL boolean.
 def record_attempt(db, row)
   run_at(
     db,
-    "INSERT INTO kakeibo_attempts VALUES (#{quote_str(row.task_b3)}, #{quote_str(row.junction)}, #{to_s(row.tier)}, #{quote_str(row.model)}, #{quote_str(row.spec_version)}, #{to_s(row.tokens_in)}, #{to_s(row.tokens_out)}, #{to_s(row.cost_micros)}, #{to_s(row.latency_ms)}, #{quote_str(verdict_text(row.verdict))}, #{sql_bool(row.escalated)})"
+    "INSERT INTO kakeibo_attempts VALUES (#{quote_str(row.task_b3)}, #{quote_str(row.junction)}, #{to_s(row.tier)}, #{quote_str(row.model)}, #{quote_str(row.spec_version)}, #{to_s(row.tokens_in)}, #{to_s(row.tokens_out)}, #{to_s(row.cost_micros)}, #{to_s(row.latency_ms)}, #{quote_str(to_s(row.verdict))}, #{sql_bool(row.escalated)})"
   )
   nil
 end
@@ -124,7 +114,7 @@ record_human_verdict: one gold label filed.
 def record_human_verdict(db, row)
   run_at(
     db,
-    "INSERT INTO kakeibo_verdicts VALUES (#{quote_str(row.task_b3)}, #{quote_str(verdict_text(row.verdict))}, #{to_s(row.at_ms)})"
+    "INSERT INTO kakeibo_verdicts VALUES (#{quote_str(row.task_b3)}, #{quote_str(to_s(row.verdict))}, #{to_s(row.at_ms)})"
   )
   nil
 end
@@ -244,7 +234,7 @@ end
 test "value renderers are closed and total"
   assert sql_bool(true) == "TRUE"
   assert sql_bool(false) == "FALSE"
-  assert verdict_text(:accepted) == "accepted"
+  assert to_s(:accepted) == "accepted"
   assert verdict_of("modified") == :modified
   assert verdict_of("accepted") == :accepted
   assert verdict_of("rejected") == :rejected
