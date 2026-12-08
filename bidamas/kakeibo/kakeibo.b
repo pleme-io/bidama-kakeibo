@@ -11,7 +11,7 @@ delayed and truest. The core is PURE — rows in, rows out — and the store is
 a seam the caller owns (kueri for query, khipu for the append shape, gitto
 for anchoring; none of them is a dependency of this package).
 
-    size(append([], task_row("b3", "ship it", "c3", 5))) #=> 1
+    size(blue::append([], [task_row("b3", "ship it", "c3", 5)])) #=> 1
 """
 
 use("kyohi", [:refusal])
@@ -71,18 +71,6 @@ verdict?: whether `v` is one of `kakeibo::verdicts`.
 """
 def verdict?(v)
   v == :accepted or v == :rejected or v == :modified
-end
-
-@doc """
-append: `rows` with `row` at the end, as a new list. The builtin append
-copies the list it grows (quadratic in the ledger's length — fine at task
-scale, and the reason a long-lived writer hands rows to a store rather than
-growing one list forever).
-
-    size(append([1], 2)) == 2 #=> true
-"""
-def append(rows, row)
-  blue::append(rows, [row])
 end
 
 @doc """
@@ -229,11 +217,11 @@ test "records carry their fields and their name"
   assert a.escalated == false
 end
 
-test "append keeps order and by_task selects its own task only"
+test "the builtin append keeps order and by_task selects its own task only"
   t1 = task_row("a", "one", "c1", 1)
   t2 = task_row("b", "two", "c2", 2)
   a1 = attempt_row("a", "compile", 2, "ergo", "1", 10, 20, 31, 40, :pass, false)
-  rows = append(append(append([], t1), a1), t2)
+  rows = blue::append(blue::append(blue::append([], [t1]), [a1]), [t2])
   assert size(by_task(rows, "a")) == 2
   assert size(by_task(rows, "b")) == 1
   assert by_task(rows, "c") == []
