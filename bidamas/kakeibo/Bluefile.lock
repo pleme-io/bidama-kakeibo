@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "bluefile_b3": "b3:ba3cf46952224e55638c2d31a8b55282133f988a42a5badae281b41a76fb49f7",
+  "bluefile_b3": "b3:31054f428afec30c1717bf6482286be75af69d2ce7d05f42a1228b84b62145f4",
   "manifest": {
     "schema": 1,
     "name": "kakeibo",
@@ -9,7 +9,8 @@
       "kueri": "^0.1.0",
       "kyohi": "^0.1.0",
       "retsu": "^0.1.0",
-      "shomei": "^0.1.0"
+      "shomei": "^0.1.0",
+      "tesuto": "^0.1.0"
     },
     "when": "anytime",
     "sources": {},

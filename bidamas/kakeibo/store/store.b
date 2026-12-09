@@ -17,6 +17,7 @@ lives with the caller, not here.
 use("kueri", %i[quote_str rows_at run_at])
 use("retsu", %i[first is_empty size])
 use("shomei", %i[hash_message is_hash_hex])
+use("tesuto", [:raises?])
 
 @doc """
 schema_script: the four CREATE TABLE statements, joined as one script. Every
@@ -78,6 +79,10 @@ end
 open: `db` with the schema in place; nil. Idempotent — the schema is all IF
 NOT EXISTS, so opening an already-open book is a no-op and opening a fresh
 file creates it.
+
+    db = "#{temp_dir("kakeibo-open")}/l.duckdb"
+    open(db)
+    open(db) #=> nil
 """
 def open(db)
   run_at(db, schema_script)
@@ -87,6 +92,11 @@ end
 @doc """
 record_task: one task filed, from its record or its query document. The row
 is never replaced.
+
+    db = "#{temp_dir("kakeibo-task")}/l.duckdb"
+    open(db)
+    record_task(db, {task_b3: "t", intent: "i", contract_b3: "c", created_ms: 1})
+    size(tasks_for(db, "t")) #=> 1
 """
 def record_task(db, row)
   run_at(
@@ -99,6 +109,13 @@ end
 @doc """
 record_attempt: one attempt filed; the verdict lands as text and the
 escalation as a SQL boolean.
+
+    db = "#{temp_dir("kakeibo-attempt")}/l.duckdb"
+    open(db)
+    a = {task_b3: "t", junction: "lint", tier: 1, model: "m", spec_version: "1"}
+    a = {**a, tokens_in: 3, tokens_out: 4, cost_micros: 5, latency_ms: 6}
+    record_attempt(db, {**a, verdict: :pass, escalated: true})
+    json_get(first(attempts_for(db, "t")), :escalated) #=> true
 """
 def record_attempt(db, row)
   run_at(
@@ -110,6 +127,11 @@ end
 
 @doc """
 record_human_verdict: one gold label filed.
+
+    db = "#{temp_dir("kakeibo-verdict")}/l.duckdb"
+    open(db)
+    record_human_verdict(db, {task_b3: "t", verdict: :rejected, at_ms: 9})
+    contains?(unlines(snapshot(db)), "\"verdict\":\"rejected\"") #=> true
 """
 def record_human_verdict(db, row)
   run_at(
@@ -121,6 +143,12 @@ end
 
 @doc """
 record_production_outcome: one delayed label filed.
+
+    db = "#{temp_dir("kakeibo-outcome")}/l.duckdb"
+    open(db)
+    o = {task_b3: "t", survived_days: 3, rolled_back: true, incident: false}
+    record_production_outcome(db, o)
+    contains?(unlines(snapshot(db)), "\"rolled_back\":true") #=> true
 """
 def record_production_outcome(db, row)
   run_at(
@@ -133,6 +161,10 @@ end
 @doc """
 tasks_for: the task rows filed for `task_b3`, in filing order, as query
 documents — string keys, the shape kueri returns.
+
+    db = "#{temp_dir("kakeibo-tasks")}/l.duckdb"
+    open(db)
+    tasks_for(db, "none") #=> []
 """
 def tasks_for(db, task_b3)
   rows_at(
@@ -144,6 +176,10 @@ end
 @doc """
 attempts_for: the attempt rows filed for `task_b3`, in filing order, as query
 documents; the verdict is text, the escalation a boolean.
+
+    db = "#{temp_dir("kakeibo-attempts")}/l.duckdb"
+    open(db)
+    attempts_for(db, "none") #=> []
 """
 def attempts_for(db, task_b3)
   rows_at(
@@ -170,6 +206,10 @@ end
 @doc """
 doc_texts: one table's rows as to_json text each, in filing order; read the
 `per_row` field of each row the query returns.
+
+    db = "#{temp_dir("kakeibo-texts")}/l.duckdb"
+    open(db)
+    doc_texts(db, "kakeibo_outcomes") #=> []
 """
 def doc_texts(db, table)
   rows_at(db, doc_query(table))
@@ -202,6 +242,10 @@ snapshot: every row of the book as canonical JSON text, tables in schema
 order and rows in filing order — the deterministic render the anchor hashes.
 Two books holding the same rows in the same order render the same bytes
 whatever engine read them.
+
+    db = "#{temp_dir("kakeibo-snapshot")}/l.duckdb"
+    open(db)
+    snapshot(db) #=> []
 """
 def snapshot(db)
   one = (table) -> canonical_texts(texts_of(doc_texts(db, table)))
@@ -215,6 +259,10 @@ end
 anchor_b3: the BLAKE3-256 of the snapshot, lowercase hex — the fact the
 factory records so a book that changed in silence is detectable. An empty
 book anchors the empty text, which is a value, not a refusal.
+
+    db = "#{temp_dir("kakeibo-anchor")}/l.duckdb"
+    open(db)
+    anchor_b3(db) == hash_message("") #=> true
 """
 def anchor_b3(db)
   hash_message(unlines(snapshot(db)))
@@ -244,8 +292,9 @@ test "value renderers are closed and total"
 end
 
 test "a table outside the closed set is refused loudly"
-  got = doc_query("kakeibo_secrets; DROP TABLE") rescue :refused
-  assert got == :refused
+  assert raises?(:bad_table, () -> doc_query("kakeibo_secrets; DROP TABLE"))
+  assert raises?(:bad_table, () -> doc_query(""))
+  assert contains?(doc_query("kakeibo_tasks"), "FROM kakeibo_tasks t")
 end
 
 test "open is idempotent and the round trip returns the rows that went in", {
@@ -353,6 +402,26 @@ test "the snapshot is deterministic and the anchor is a 64-hex BLAKE3", {
   open(empty)
   assert snapshot(empty) == []
   assert anchor_b3(empty) == hash_message("")
+end
+
+test "doc_texts reads one table's rows as JSON text in filing order", {
+  kind: :integration,
+  allow: [:process]
+}
+  dir = temp_dir("kakeibo-doc-texts")
+  db = "#{dir}/ledger.duckdb"
+  open(db)
+  assert doc_texts(db, "kakeibo_verdicts") == []
+  record_human_verdict(db, {task_b3: "a", verdict: :accepted, at_ms: 1})
+  record_human_verdict(db, {task_b3: "b", verdict: :rejected, at_ms: 2})
+  texts = canonical_texts(texts_of(doc_texts(db, "kakeibo_verdicts")))
+  assert texts ==
+    [
+      "{\"at_ms\":1,\"task_b3\":\"a\",\"verdict\":\"accepted\"}",
+      "{\"at_ms\":2,\"task_b3\":\"b\",\"verdict\":\"rejected\"}"
+    ]
+  assert doc_texts(db, "kakeibo_tasks") == []
+  assert raises?(:bad_table, () -> doc_texts(db, "kakeibo"))
 end
 
 test "an intent with a quote in it files and returns whole", {

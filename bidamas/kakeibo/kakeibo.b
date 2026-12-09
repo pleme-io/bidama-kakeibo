@@ -20,6 +20,8 @@ use("retsu", [:size])
 @doc """
 task_row: one task of the factory: what was asked (`intent`), the hash of the
 acceptance contract it must satisfy (`contract_b3`), and when it entered.
+
+    task_row("b", "ship it", "c", 4).intent #=> "ship it"
 """
 record task_row(task_b3, intent, contract_b3, created_ms)
 
@@ -27,6 +29,9 @@ record task_row(task_b3, intent, contract_b3, created_ms)
 attempt_row: one stage attempt on a task: which junction ran, at which tier,
 with which model and spec version, what it cost (micro-dollars, tokens each
 way), how long it took, the gate's verdict, and whether it escalated.
+
+    a = attempt_row("b", "lint", 1, "m", "1", 10, 20, 31, 40, :fail, true)
+    a.escalated #=> true
 """
 record attempt_row(
   task_b3,
@@ -46,12 +51,16 @@ record attempt_row(
 human_verdict: the gold label: what the person decided about the task. The
 verdict is one of `kakeibo::verdicts`; `human_verdict_checked` refuses any
 other as data.
+
+    human_verdict("b", :rejected, 9).verdict #=> :rejected
 """
 record human_verdict(task_b3, verdict, at_ms)
 
 @doc """
 production_outcome: the delayed label: how long the landed work survived,
 whether it was rolled back, and whether it drew an incident.
+
+    production_outcome("b", 30, true, false).rolled_back #=> true
 """
 record production_outcome(task_b3, survived_days, rolled_back, incident)
 
@@ -124,8 +133,8 @@ end
 @doc """
 attempt_doc: an attempt row as a query document, string keys.
 
-    attempt_doc(attempt_row("b", "compile", 2, "ergo", "1", 10, 20, 31, 40, :pass, false))["cost_micros"] == 31
-      #=> true
+    a = attempt_row("b", "compile", 2, "ergo", "1", 10, 20, 31, 40, :pass, false)
+    attempt_doc(a)["cost_micros"] #=> 31
 """
 def attempt_doc(r)
   {
@@ -146,8 +155,7 @@ end
 @doc """
 human_verdict_doc: a gold-label row as a query document, string keys.
 
-    human_verdict_doc(human_verdict("b", :accepted, 9))["verdict"] == :accepted
-      #=> true
+    human_verdict_doc(human_verdict("b", :accepted, 9))["at_ms"] #=> 9
 """
 def human_verdict_doc(r)
   {"task_b3" => r.task_b3, "verdict" => r.verdict, "at_ms" => r.at_ms}
@@ -156,8 +164,8 @@ end
 @doc """
 production_outcome_doc: a delayed-label row as a query document, string keys.
 
-    production_outcome_doc(production_outcome("b", 30, false, true))["incident"] == true
-      #=> true
+    o = production_outcome("b", 30, false, true)
+    production_outcome_doc(o)["survived_days"] #=> 30
 """
 def production_outcome_doc(r)
   {
@@ -255,4 +263,25 @@ test "query documents round-trip the row's facts with string keys"
   assert ad["escalated"] == true
   assert docs_of(42).nil?
   assert to_query_rows([t, 42]) == [task_doc(t), nil]
+end
+
+test "gold and delayed labels render as query documents with every field"
+  v = human_verdict("t", :modified, 7)
+  assert human_verdict?(v)
+  assert v.verdict == :modified
+  vd = human_verdict_doc(v)
+  assert vd == {"task_b3" => "t", "verdict" => :modified, "at_ms" => 7}
+  assert docs_of(v) == vd
+  o = production_outcome("t", 0, true, false)
+  assert production_outcome?(o)
+  assert o.survived_days == 0
+  assert o.rolled_back
+  assert o.incident == false
+  od = production_outcome_doc(o)
+  assert od["task_b3"] == "t"
+  assert od["survived_days"] == 0
+  assert od["rolled_back"] == true
+  assert od["incident"] == false
+  assert to_query_rows([v, o]) == [vd, od]
+  assert by_task([v, o], "t") == [v, o]
 end
