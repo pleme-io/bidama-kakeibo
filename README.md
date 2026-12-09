@@ -38,9 +38,10 @@ BLUE_PATH=bidamas blue test bidamas/kakeibo/kakeibo.b
 ## The store level
 
 `kakeibo/store` files the book in one DuckDB database: `open` (idempotent
-schema), `record_task` / `record_attempt` / `record_human_verdict` /
-`record_production_outcome` (each accepts the record or its query document;
-verdicts cross the border as text), `tasks_for` / `attempts_for` (query
+schema), `task_insert` / `attempt_insert` / `verdict_insert` /
+`outcome_insert` (the statement that files one row, run with `kueri::run_at`;
+each accepts the record or its query document; verdicts cross the border as
+text), `tasks_for` / `attempts_for` (query
 documents back, filing order), `snapshot` (every row as canonical JSON, the
 deterministic render) and `anchor_b3` (the BLAKE3-256 of the snapshot — the
 fact that makes a silently-changed book detectable).

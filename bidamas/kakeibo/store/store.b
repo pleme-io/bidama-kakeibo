@@ -89,19 +89,7 @@ def open(db)
 end
 
 @doc """
-record_task: one task filed, from its record or its query document. The row
-is never replaced.
-
-    r = {task_b3: "O'B", intent: "i", contract_b3: "c", created_ms: 1}
-    task_insert(r) #=> "INSERT INTO kakeibo_tasks VALUES ('O''B', 'i', 'c', 1)"
-"""
-def record_task(db, row)
-  run_at(db, task_insert(row))
-  nil
-end
-
-@doc """
-task_insert: the statement `record_task` runs for one task row, every text
+task_insert: the statement that files one task row (run it with `kueri::run_at`) for one task row, every text
 field quoted by kueri::quote_str.
 
     r = {task_b3: "t", intent: "say 'hi'", contract_b3: "c", created_ms: 2}
@@ -112,21 +100,7 @@ def task_insert(row)
 end
 
 @doc """
-record_attempt: one attempt filed; the verdict lands as text and the
-escalation as a SQL boolean.
-
-    a = {task_b3: "t", junction: "lint", tier: 1, model: "m", spec_version: "1"}
-    a = {**a, tokens_in: 3, tokens_out: 4, cost_micros: 5, latency_ms: 6}
-    s = attempt_insert({**a, verdict: :pass, escalated: true})
-    ends_with?(s, "'pass', TRUE)") #=> true
-"""
-def record_attempt(db, row)
-  run_at(db, attempt_insert(row))
-  nil
-end
-
-@doc """
-attempt_insert: the statement `record_attempt` runs for one attempt row.
+attempt_insert: the statement that files one attempt row (run it with `kueri::run_at`) for one attempt row.
 
     a = {task_b3: "t", junction: "lint", tier: 1, model: "m", spec_version: "1"}
     a = {**a, tokens_in: 3, tokens_out: 4, cost_micros: 5, latency_ms: 6}
@@ -138,18 +112,7 @@ def attempt_insert(row)
 end
 
 @doc """
-record_human_verdict: one gold label filed.
-
-    v = {task_b3: "t", verdict: :rejected, at_ms: 9}
-    verdict_insert(v) #=> "INSERT INTO kakeibo_verdicts VALUES ('t', 'rejected', 9)"
-"""
-def record_human_verdict(db, row)
-  run_at(db, verdict_insert(row))
-  nil
-end
-
-@doc """
-verdict_insert: the statement `record_human_verdict` runs; the verdict
+verdict_insert: the statement that files one gold label row (run it with `kueri::run_at`); the verdict
 crosses as its text.
 
     v = {task_b3: "t", verdict: :modified, at_ms: 3}
@@ -160,18 +123,7 @@ def verdict_insert(row)
 end
 
 @doc """
-record_production_outcome: one delayed label filed.
-
-    o = {task_b3: "t", survived_days: 3, rolled_back: true, incident: false}
-    outcome_insert(o) #=> "INSERT INTO kakeibo_outcomes VALUES ('t', 3, TRUE, FALSE)"
-"""
-def record_production_outcome(db, row)
-  run_at(db, outcome_insert(row))
-  nil
-end
-
-@doc """
-outcome_insert: the statement `record_production_outcome` runs; the two
+outcome_insert: the statement that files one delayed label row (run it with `kueri::run_at`); the two
 flags cross as SQL booleans.
 
     o = {task_b3: "t", survived_days: 0, rolled_back: false, incident: true}
@@ -406,59 +358,67 @@ test "open is idempotent and the round trip returns the rows that went in", {
   db = "#{dir}/ledger.duckdb"
   open(db)
   open(db)
-  record_task(
+  run_at(
     db,
-    {
-      "task_b3" => "b3",
-      "intent" => "ship it",
-      "contract_b3" => "c3",
-      "created_ms" => 5
-    }
+    task_insert(
+      {
+        "task_b3" => "b3",
+        "intent" => "ship it",
+        "contract_b3" => "c3",
+        "created_ms" => 5
+      }
+    )
   )
-  record_attempt(
+  run_at(
     db,
-    {
-      "task_b3" => "b3",
-      "junction" => "compile",
-      "tier" => 2,
-      "model" => "amazon.ergo-1.0",
-      "spec_version" => "spec-7",
-      "tokens_in" => 1250,
-      "tokens_out" => 380,
-      "cost_micros" => 900,
-      "latency_ms" => 2417,
-      "verdict" => :pass,
-      "escalated" => false
-    }
+    attempt_insert(
+      {
+        "task_b3" => "b3",
+        "junction" => "compile",
+        "tier" => 2,
+        "model" => "amazon.ergo-1.0",
+        "spec_version" => "spec-7",
+        "tokens_in" => 1250,
+        "tokens_out" => 380,
+        "cost_micros" => 900,
+        "latency_ms" => 2417,
+        "verdict" => :pass,
+        "escalated" => false
+      }
+    )
   )
-  record_attempt(
+  run_at(
     db,
-    {
-      "task_b3" => "b3",
-      "junction" => "review",
-      "tier" => 3,
-      "model" => "claude-opus-5-5",
-      "spec_version" => "spec-7",
-      "tokens_in" => 2100,
-      "tokens_out" => 640,
-      "cost_micros" => 6100,
-      "latency_ms" => 9050,
-      "verdict" => :fail,
-      "escalated" => true
-    }
+    attempt_insert(
+      {
+        "task_b3" => "b3",
+        "junction" => "review",
+        "tier" => 3,
+        "model" => "claude-opus-5-5",
+        "spec_version" => "spec-7",
+        "tokens_in" => 2100,
+        "tokens_out" => 640,
+        "cost_micros" => 6100,
+        "latency_ms" => 9050,
+        "verdict" => :fail,
+        "escalated" => true
+      }
+    )
   )
-  record_human_verdict(
+  run_at(
     db,
-    {"task_b3" => "b3", "verdict" => :modified, "at_ms" => 99}
+    verdict_insert({"task_b3" => "b3", "verdict" => :modified, "at_ms" => 99})
   )
-  record_production_outcome(
+  run_at(
     db,
-    {
-      "task_b3" => "b3",
-      "survived_days" => 30,
-      "rolled_back" => false,
-      "incident" => true
-    }
+    outcome_insert(
+      {
+        "task_b3" => "b3",
+        "survived_days" => 30,
+        "rolled_back" => false,
+        "incident" => true
+      }
+    )
   )
   tasks_got = tasks_for(db, "b3")
   assert size(tasks_got) == 1
@@ -494,8 +454,8 @@ test "the snapshot is deterministic and the anchor is a 64-hex BLAKE3", {
     "contract_b3" => "contract",
     "created_ms" => 1
   }
-  record_task(left, row)
-  record_task(right, row)
+  run_at(left, task_insert(row))
+  run_at(right, task_insert(row))
   assert snapshot(left) == snapshot(right)
   assert anchor_b3(left) == anchor_b3(right)
   assert is_hash_hex(anchor_b3(left))
@@ -513,8 +473,8 @@ test "doc_texts reads one table's rows as JSON text in filing order", {
   db = "#{dir}/ledger.duckdb"
   open(db)
   assert doc_texts(db, "kakeibo_verdicts") == []
-  record_human_verdict(db, {task_b3: "a", verdict: :accepted, at_ms: 1})
-  record_human_verdict(db, {task_b3: "b", verdict: :rejected, at_ms: 2})
+  run_at(db, verdict_insert({task_b3: "a", verdict: :accepted, at_ms: 1}))
+  run_at(db, verdict_insert({task_b3: "b", verdict: :rejected, at_ms: 2}))
   texts = canonical_texts(texts_of(doc_texts(db, "kakeibo_verdicts")))
   assert texts ==
     [
@@ -532,14 +492,16 @@ test "an intent with a quote in it files and returns whole", {
   dir = temp_dir("kakeibo-quote")
   db = "#{dir}/ledger.duckdb"
   open(db)
-  record_task(
+  run_at(
     db,
-    {
-      "task_b3" => "q1",
-      "intent" => "ship O'Brien's fix",
-      "contract_b3" => "c",
-      "created_ms" => 2
-    }
+    task_insert(
+      {
+        "task_b3" => "q1",
+        "intent" => "ship O'Brien's fix",
+        "contract_b3" => "c",
+        "created_ms" => 2
+      }
+    )
   )
   assert json_get(first(tasks_for(db, "q1")), :intent) == "ship O'Brien's fix"
 end
