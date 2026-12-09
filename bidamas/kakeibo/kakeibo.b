@@ -261,6 +261,7 @@ test "query documents round-trip the row's facts with string keys"
   assert ad["junction"] == "compile"
   assert ad["verdict"] == :fail
   assert ad["escalated"] == true
+  assert docs_of(a) == ad
   assert docs_of(42).nil?
   assert to_query_rows([t, 42]) == [task_doc(t), nil]
 end

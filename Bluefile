@@ -1,3 +1,4 @@
 package("bidama-kakeibo", "0.1.0")
 
 packages("bidamas")
+tool("duckdb")
