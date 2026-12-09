@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "bluefile_b3": "b3:5219882db8b6cbc09e8ac25873865b114ccac4b5e89dfd0d4fee9f94b7f81317",
+  "manifest": {
+    "schema": 1,
+    "name": "bidama-kakeibo",
+    "version": "0.1.0",
+    "needs": {},
+    "when": "anytime",
+    "sources": {},
+    "packages": [
+      "bidamas"
+    ],
+    "runs": {},
+    "tools": [],
+    "checks": {},
+    "apps": {},
+    "catalog": null
+  },
+  "sources": {}
+}
